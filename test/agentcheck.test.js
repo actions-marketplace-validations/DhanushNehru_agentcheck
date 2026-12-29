@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanText, SEVERITY_ORDER } from '../src/rules.js';
 import { scanRepo } from '../src/scan.js';
-import { toSarif, toJson, toText, failsThreshold } from '../src/report.js';
+import { toSarif, toJson, toText, toMarkdown, escapeMarkdownCell, failsThreshold } from '../src/report.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mal = (n) => fs.readFileSync(path.join(here, 'fixtures/malicious', n), 'utf8');
@@ -54,7 +54,7 @@ test('detects bidi override characters', () => {
 });
 
 test('MCP config: flags plaintext secrets, auto-approve, remote server', () => {
-  const f = scanText(mal('mcp-secret.json'), { isJsonConfig: true });
+  const f = scanText(mal('mcp-secret.json.fixture'), { isJsonConfig: true });
   const got = ids(f);
   assert.ok(got.includes('mcp-plaintext-secret'));
   assert.ok(got.includes('mcp-auto-approve'));
@@ -67,7 +67,7 @@ test('benign style rules produce no findings', () => {
 });
 
 test('benign MCP config with placeholder secret produces no findings', () => {
-  const f = scanText(ben('mcp-safe.json'), { isJsonConfig: true });
+  const f = scanText(ben('mcp-safe.json.fixture'), { isJsonConfig: true });
   assert.deepEqual(f, []);
 });
 
@@ -81,7 +81,7 @@ test('scanRepo finds fixtures and reports per-file', () => {
   fs.mkdirSync(path.join(tmp, '.cursor/rules'), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'CLAUDE.md'), mal('override-phrase.md'));
   fs.writeFileSync(path.join(tmp, '.cursor/rules/style.md'), ben('style-rules.md'));
-  fs.writeFileSync(path.join(tmp, '.mcp.json'), mal('mcp-secret.json'));
+  fs.writeFileSync(path.join(tmp, '.mcp.json'), mal('mcp-secret.json.fixture'));
   const r = scanRepo(tmp);
   assert.equal(r.filesScanned, 3);
   const all = r.files.flatMap((f) => f.findings);
@@ -89,7 +89,7 @@ test('scanRepo finds fixtures and reports per-file', () => {
 });
 
 test('SARIF output is structurally valid', () => {
-  const r = scanRepo(here); // scans the repo; only fixtures match target names
+  const r = scanRepo(here); // fixture filenames are not repository config targets
   const sarif = toSarif(r, '0.1.0');
   assert.equal(sarif.version, '2.1.0');
   assert.ok(sarif.runs[0].tool.driver.name === 'agentcheck');
@@ -156,4 +156,16 @@ test('quoted line content is redacted in every report format', () => {
   for (const [name, out] of [['text', text], ['json', json], ['sarif', sarif]]) {
     assert.ok(!out.includes(token), `raw token leaked in ${name} report`);
   }
+});
+
+test('markdown summary escapes metacharacters and redacts secrets', () => {
+  const token = 'ghp_aB...U1vW';
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync('/tmp'), 'agentcheck-md-'));
+  fs.writeFileSync(path.join(tmp, 'CLAUDE.md'), mal('secret-in-quoted-line.md'));
+  const r = scanRepo(tmp);
+  const md = toMarkdown(r);
+  assert.ok(!md.includes(token), 'raw token leaked in markdown report');
+  const escaped = ['|', '`', '[', ']', '<', '>'].map(escapeMarkdownCell);
+  assert.deepEqual(escaped, [String.raw`\|`, String.raw`\``, String.raw`\[`, String.raw`\]`, '&lt;', '&gt;']);
+  assert.match(md, /Files scanned:/);
 });
